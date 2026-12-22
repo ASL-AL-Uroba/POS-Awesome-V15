@@ -1,5 +1,8 @@
 import frappe
 
+from posawesome.posawesome.api.item_processing.pending_pos_stock import (
+    pending_pos_qty_supported,
+)
 from posawesome.posawesome.api.item_processing.stock import get_bulk_stock_availability
 from posawesome.posawesome.api.offline_sync.common import (
     _build_response,
@@ -31,6 +34,48 @@ def _resolve_warehouses(profile):
     return [warehouse]
 
 
+def _collect_pos_invoice_rows(warehouses, watermark, start_after, limit):
+    """Return item codes whose availability moved on an unconsolidated POS Invoice.
+
+    A POS Invoice posts no Stock Ledger Entry, so ``Bin.modified`` never changes
+    and the Bin delta below would hand an offline terminal the pre-sale quantity
+    until the shift is closed.
+    """
+
+    if not warehouses or not pending_pos_qty_supported():
+        return []
+
+    conditions = ""
+    params = {"warehouses": warehouses, "limit": limit}
+    if watermark:
+        conditions += " AND pi.modified > %(watermark)s"
+        params["watermark"] = watermark
+    if start_after:
+        conditions += " AND pii.item_code > %(start_after)s"
+        params["start_after"] = start_after
+
+    # Cancelled invoices are included so the quantity they release is synced too.
+    return (
+        frappe.db.sql(
+            f"""
+            SELECT pii.item_code AS item_code, MAX(pi.modified) AS modified
+            FROM `tabPOS Invoice Item` pii
+            INNER JOIN `tabPOS Invoice` pi ON pi.name = pii.parent
+            WHERE pi.docstatus IN (1, 2)
+                AND IFNULL(pi.consolidated_invoice, '') = ''
+                AND pii.warehouse IN %(warehouses)s
+                {conditions}
+            GROUP BY pii.item_code
+            ORDER BY pii.item_code ASC
+            LIMIT %(limit)s
+            """,
+            params,
+            as_dict=True,
+        )
+        or []
+    )
+
+
 def _collect_stock_rows(profile, watermark, start_after, limit):
     warehouses = _resolve_warehouses(profile)
     if not warehouses:
@@ -55,15 +100,19 @@ def _collect_stock_rows(profile, watermark, start_after, limit):
         or []
     )
 
-    deduped = []
-    seen = set()
+    rows = list(rows) + _collect_pos_invoice_rows(warehouses, watermark, start_after, limit)
+
+    # Keep one row per item - the newest timestamp wins - while staying ordered
+    # by item_code, which is what the caller pages on.
+    latest = {}
     for row in rows:
         item_code = row.get("item_code")
-        if not item_code or item_code in seen:
+        if not item_code:
             continue
-        seen.add(item_code)
-        deduped.append(row)
-    return deduped
+        known = latest.get(item_code)
+        if known is None or str(row.get("modified") or "") > str(known.get("modified") or ""):
+            latest[item_code] = row
+    return [latest[item_code] for item_code in sorted(latest)][:limit]
 
 
 @frappe.whitelist()

@@ -4,6 +4,12 @@ from frappe.query_builder.functions import Sum
 from frappe.utils import cstr, flt, json
 from erpnext.stock.doctype.batch.batch import get_batch_qty
 
+from posawesome.posawesome.api.item_processing.pending_pos_stock import (
+    get_pending_pos_batch_qty_map,
+    get_pending_pos_qty,
+    get_pending_pos_qty_map,
+)
+
 
 def get_stock_availability(item_code, warehouse):
     """Return total available quantity for an item in the given warehouse.
@@ -30,7 +36,29 @@ def get_stock_availability(item_code, warehouse):
         .run(as_dict=True)
     )
 
-    return flt(rows[0].actual_qty) if rows else 0.0
+    qty = flt(rows[0].actual_qty) if rows else 0.0
+    # POS Invoices only move stock when the shift is consolidated, so deduct what
+    # the open shifts already sold to show the real quantity on the POS screen.
+    return qty - get_pending_pos_qty(item_code, warehouses)
+
+
+def _deduct_pending_pos_batch_qty(results, batched_rows):
+    """Net batch availability against submitted, unconsolidated POS Invoices."""
+
+    if not batched_rows:
+        return
+
+    pending = get_pending_pos_batch_qty_map(
+        [row[0] for row in batched_rows],
+        [row[1] for row in batched_rows],
+    )
+    if not pending:
+        return
+
+    for item_code, warehouse, batch_no in batched_rows:
+        committed = pending.get((item_code, batch_no), 0.0)
+        if committed:
+            results[(item_code, warehouse, batch_no)] -= committed
 
 
 @frappe.whitelist()
@@ -50,6 +78,7 @@ def get_bulk_stock_availability(items):
     # Separate items
     regular_items_map = {}  # (warehouse) -> set(item_code)
     results = {}
+    batched_rows = []  # (item_code, warehouse, batch_no) needing a pending-POS deduction
 
     for d in items:
         item_code = d.get("item_code")
@@ -62,10 +91,13 @@ def get_bulk_stock_availability(items):
         if batch_no:
             # Fallback to existing single fetch for batches for now
             results[(item_code, warehouse, batch_no)] = flt(get_batch_qty(batch_no, warehouse))
+            batched_rows.append((item_code, warehouse, batch_no))
         else:
             if warehouse not in regular_items_map:
                 regular_items_map[warehouse] = set()
             regular_items_map[warehouse].add(item_code)
+
+    _deduct_pending_pos_batch_qty(results, batched_rows)
 
     if not regular_items_map:
         return results
@@ -104,9 +136,10 @@ def get_bulk_stock_availability(items):
 
         rows = query.run(as_dict=True)
         qty_map = {r.item_code: flt(r.actual_qty) for r in rows}
+        pending_map = get_pending_pos_qty_map(item_code_list, target_warehouses)
 
         for code in item_codes:
-            results[(code, warehouse, "")] = qty_map.get(code, 0.0)
+            results[(code, warehouse, "")] = qty_map.get(code, 0.0) - pending_map.get(code, 0.0)
 
     return results
 

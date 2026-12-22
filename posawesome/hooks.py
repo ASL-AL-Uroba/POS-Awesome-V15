@@ -120,7 +120,17 @@ doc_events = {
         "before_save": "posawesome.posawesome.api.payment_currency.preserve_multi_currency_payment_amounts",
         "before_submit": "posawesome.posawesome.api.invoice.before_submit",
         "before_cancel": "posawesome.posawesome.api.invoice.before_cancel",
-        "on_cancel": "posawesome.posawesome.api.invoice.on_cancel",
+        # POS Invoices move no stock until the shift is consolidated, so refresh
+        # the POS quantity from the invoice itself.
+        "on_submit": [
+            "posawesome.posawesome.stock_realtime.publish_pos_invoice_stock_change",
+            "posawesome.posawesome.api.item_fetchers.clear_stock_caches",
+        ],
+        "on_cancel": [
+            "posawesome.posawesome.api.invoice.on_cancel",
+            "posawesome.posawesome.stock_realtime.publish_pos_invoice_stock_change",
+            "posawesome.posawesome.api.item_fetchers.clear_stock_caches",
+        ],
     },
     "Customer": {
         "validate": "posawesome.posawesome.api.customer.validate",
