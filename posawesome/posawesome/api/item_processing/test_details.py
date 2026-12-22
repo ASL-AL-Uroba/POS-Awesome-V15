@@ -43,6 +43,12 @@ def _install_dependency_stubs():
     item_fetchers_module.get_batches = lambda *args, **kwargs: []
     sys.modules["posawesome.posawesome.api.item_fetchers"] = item_fetchers_module
 
+    pending_module = types.ModuleType(
+        "posawesome.posawesome.api.item_processing.pending_pos_stock"
+    )
+    pending_module.apply_pending_pos_batch_qty = lambda rows, warehouses: rows
+    sys.modules["posawesome.posawesome.api.item_processing.pending_pos_stock"] = pending_module
+
     stock_module = types.ModuleType("posawesome.posawesome.api.item_processing.stock")
     stock_module.get_stock_availability = lambda *args, **kwargs: 0
     sys.modules["posawesome.posawesome.api.item_processing.stock"] = stock_module
