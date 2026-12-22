@@ -62,6 +62,12 @@ def _install_stubs():
     }
     sys.modules["posawesome.posawesome.api.utils"] = api_utils_module
 
+    pending_module = types.ModuleType(
+        "posawesome.posawesome.api.item_processing.pending_pos_stock"
+    )
+    pending_module.pending_pos_qty_supported = lambda: False
+    sys.modules["posawesome.posawesome.api.item_processing.pending_pos_stock"] = pending_module
+
     stock_module = types.ModuleType("posawesome.posawesome.api.item_processing.stock")
     stock_module.get_bulk_stock_availability = lambda rows: {
         (row["item_code"], row["warehouse"], ""): index + 5 for index, row in enumerate(rows)
@@ -121,6 +127,50 @@ class TestOfflineSyncStock(unittest.TestCase):
         self.assertEqual(response["schema_version"], self.module.SYNC_SCHEMA_VERSION)
         self.assertIn("next_watermark", response)
         self.assertIn("has_more", response)
+
+
+class TestOfflineSyncStockDuringOpenShift(unittest.TestCase):
+    """A POS sale moves no Bin row, so the delta has to look at POS Invoices too."""
+
+    @classmethod
+    def setUpClass(cls):
+        _install_stubs()
+        cls.module = _load_module()
+
+    def setUp(self):
+        frappe = sys.modules["frappe"]
+        self.module.pending_pos_qty_supported = lambda: True
+        self.addCleanup(
+            setattr, self.module, "pending_pos_qty_supported", lambda: False
+        )
+        self.queries = []
+
+        def fake_sql(query, params, as_dict=False):
+            self.queries.append((query, params))
+            return [{"item_code": "ITEM-009", "modified": "2026-04-09T10:09:00"}]
+
+        frappe.db.sql = fake_sql
+        self.addCleanup(delattr, frappe.db, "sql")
+
+    def test_item_sold_on_an_open_shift_is_synced(self):
+        response = self.module.sync_stock(
+            pos_profile="POS-TEST",
+            watermark="2026-04-09T09:59:00",
+            limit=5,
+        )
+
+        self.assertIn("stock::ITEM-009", [item["key"] for item in response["changes"]])
+        # Ordered by item_code so the caller can keep paging on start_after.
+        self.assertEqual(
+            [item["key"] for item in response["changes"]],
+            ["stock::ITEM-001", "stock::ITEM-002", "stock::ITEM-003", "stock::ITEM-009"],
+        )
+        self.assertEqual(response["next_watermark"], "2026-04-09T10:09:00")
+
+        query, params = self.queries[0]
+        self.assertIn("IFNULL(pi.consolidated_invoice, '') = ''", query)
+        self.assertIn("pi.docstatus IN (1, 2)", query)  # cancellations release stock
+        self.assertEqual(params["watermark"], "2026-04-09T09:59:00")
 
 
 if __name__ == "__main__":

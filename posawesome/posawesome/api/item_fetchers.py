@@ -12,6 +12,11 @@ from frappe.query_builder.functions import Sum
 from frappe.utils import cint, flt, nowdate
 from frappe.utils.caching import redis_cache
 
+from posawesome.posawesome.api.item_processing.pending_pos_stock import (
+    apply_pending_pos_batch_qty,
+    apply_pending_pos_qty,
+)
+
 
 def _resolve_cache_ttl(ttl: Optional[int]) -> int:
     """Return a numeric TTL value while falling back to the default window."""
@@ -793,7 +798,13 @@ class ItemDetailAggregator:
         for row in buying_price_rows:
             buying_price_map.setdefault(row.item_code, {})[row.get("uom") or "None"] = row
 
-        stock_map = {row.item_code: row.actual_qty for row in stock_rows}
+        # Bin only moves when a POS Invoice is consolidated at shift close, so net
+        # out what the open shifts already sold before showing the quantity.
+        warehouses = list(_normalize_warehouses(self.warehouse)) if self.warehouse else []
+        stock_map = apply_pending_pos_qty(
+            {row.item_code: flt(row.actual_qty) for row in stock_rows}, warehouses
+        )
+        batch_rows = apply_pending_pos_batch_qty(batch_rows, warehouses)
         meta_map = {row.name: row for row in meta_rows}
 
         uom_map: Dict[str, List[Dict[str, object]]] = {}

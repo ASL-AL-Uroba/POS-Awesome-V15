@@ -12,6 +12,7 @@ STUBBED_MODULE_NAMES = (
     "frappe.utils",
     "frappe.utils.caching",
     "erpnext.setup.utils",
+    "posawesome.posawesome.api.item_processing.pending_pos_stock",
 )
 
 
@@ -72,6 +73,15 @@ def _install_stubs():
     erpnext_utils = types.ModuleType("erpnext.setup.utils")
     erpnext_utils.get_exchange_rate = lambda *args, **kwargs: 1
     sys.modules["erpnext.setup.utils"] = erpnext_utils
+
+    pending_pos_stock = types.ModuleType(
+        "posawesome.posawesome.api.item_processing.pending_pos_stock"
+    )
+    pending_pos_stock.apply_pending_pos_qty = lambda qty_map, warehouses: qty_map
+    pending_pos_stock.apply_pending_pos_batch_qty = lambda rows, warehouses: rows
+    sys.modules["posawesome.posawesome.api.item_processing.pending_pos_stock"] = (
+        pending_pos_stock
+    )
 
 
 def _load_module():
