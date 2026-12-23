@@ -54,8 +54,39 @@ from posawesome.posawesome.api.pos_access import (
 )
 
 
+def _collect_pos_invoice_item_codes(warehouses, timestamp, limit):
+    """Item codes whose availability moved on an unconsolidated POS Invoice.
+
+    POS Invoices post no Stock Ledger Entry, so ``Bin.modified`` never changes
+    and the Bin lookup below would never report an item sold on an open shift -
+    the POS grid would keep the pre-sale quantity until the shift is closed.
+    Cancelled invoices count too, because they release stock.
+    """
+
+    from posawesome.posawesome.api.item_processing.pending_pos_stock import (
+        pending_pos_qty_supported,
+    )
+
+    if not warehouses or not pending_pos_qty_supported():
+        return []
+
+    return frappe.db.sql_list(
+        """
+        SELECT DISTINCT pii.item_code
+        FROM `tabPOS Invoice Item` pii
+        INNER JOIN `tabPOS Invoice` pi ON pi.name = pii.parent
+        WHERE pi.docstatus IN (1, 2)
+            AND IFNULL(pi.consolidated_invoice, '') = ''
+            AND pi.modified > %(timestamp)s
+            AND pii.warehouse IN %(warehouses)s
+        LIMIT %(limit)s
+        """,
+        {"timestamp": timestamp, "warehouses": warehouses, "limit": limit},
+    )
+
+
 def _collect_delta_item_codes(pos_profile, modified_after, price_list, limit):
-    """Collect changed item codes from Item Price and Bin updates."""
+    """Collect changed item codes from Item Price, Bin and POS Invoice updates."""
     changed_codes = set()
     timestamp = modified_after.isoformat()
 
@@ -88,6 +119,11 @@ def _collect_delta_item_codes(pos_profile, modified_after, price_list, limit):
                 limit_page_length=limit,
             )
             changed_codes.update([code for code in stock_codes if code])
+            changed_codes.update(
+                code
+                for code in _collect_pos_invoice_item_codes(warehouses, timestamp, limit)
+                if code
+            )
 
     return changed_codes
 
