@@ -13,6 +13,11 @@ can be reported as ``bin qty - pending qty``.
 Nothing is counted twice at shift close: the merge log posts the stock movement
 and stamps ``consolidated_invoice`` on the POS Invoices in the same transaction,
 so the pending figure drops to zero exactly as the Bin drops.
+
+There is deliberately no ``update_stock`` filter here. POS Invoice has no such
+field, and consolidation hardcodes ``update_stock = 1`` on the Sales Invoice it
+creates (``pos_invoice_merge_log.py``), so every unconsolidated POS Invoice will
+move stock when the shift closes.
 """
 
 from typing import Dict, Iterable, List, Sequence, Tuple
@@ -63,22 +68,6 @@ def _clean_warehouses(values: Iterable[str]) -> List[str]:
     return sorted(resolved)
 
 
-def _update_stock_condition() -> str:
-    """Stock-less POS Invoices only exist on forks that added ``update_stock``.
-
-    Stock ERPNext always consolidates into a Sales Invoice with
-    ``update_stock = 1``, and the POS Invoice doctype carries no such field, so
-    the condition is only applied where the column actually exists.
-    """
-
-    try:
-        if frappe.db.has_column("POS Invoice", "update_stock"):
-            return "AND IFNULL(pi.update_stock, 1) = 1"
-    except Exception:
-        pass
-    return ""
-
-
 def _run(select: str, group_by: str, item_codes: List[str], warehouses: List[str], extra: str = ""):
     return frappe.db.sql(
         f"""
@@ -86,7 +75,6 @@ def _run(select: str, group_by: str, item_codes: List[str], warehouses: List[str
         FROM `tabPOS Invoice Item` pii
         INNER JOIN `tabPOS Invoice` pi ON pi.name = pii.parent
         WHERE pi.docstatus = 1
-            {_update_stock_condition()}
             AND IFNULL(pi.consolidated_invoice, '') = ''
             {extra}
             AND pii.item_code IN %(item_codes)s
